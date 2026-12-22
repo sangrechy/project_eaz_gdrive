@@ -42,7 +42,7 @@ A lightweight native Android app (Kotlin + Jetpack Compose) styled with the **Pa
 3. Configure the **OAuth consent screen** (External → add your Google email as a Test User, and add scope `https://www.googleapis.com/auth/drive`).
 4. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
    - Application type: **Android**
-   - Package name: `com.eaz.gatedrive`
+   - Package name: `com.eaz.gdrive`
    - SHA-1 certificate fingerprint: run `./gradlew signingReport` (or `keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android`) and paste the debug SHA-1.
 
 ## Build APK

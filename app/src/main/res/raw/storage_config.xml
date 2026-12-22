@@ -1,32 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <storage-config version="1">
-    <!-- Root folder in Google Drive (reused if it already exists, created otherwise) -->
+    <!-- Top-level folder in Google Drive. Reused if it exists, created otherwise. -->
     <root-folder>gate</root-folder>
 
-    <!--
-        Subfolder hierarchy inside <root-folder>.
-        Add, remove, or reorder <level> elements to change folder organization.
-        Placeholders:
-          {yyyy} = year (2026)     {HH} = hour 24h (00-23)
-          {MM}   = month (01-12)   {mm} = minute (00-59)
-          {dd}   = day (01-31)     {ss} = second (00-59)
-          {type} = photo or pdf    {ext} = jpg or pdf
-    -->
+    <!-- Subfolders inside the root, one <level> per folder, outermost first. -->
+    <!-- Placeholders: {yyyy} {MM} {dd} {HH} {mm} {ss} {type} {ext} -->
     <folder-levels>
         <level>{yyyy}-{MM}-{dd}</level>
     </folder-levels>
 
-    <!-- Automatic file naming rules (extension .jpg / .pdf is appended automatically) -->
-    <!-- Also supports {seq} for zero-padded sequence number inside the folder -->
+    <!-- File names. The .jpg / .pdf extension is added automatically. -->
+    <!-- Same placeholders, plus {seq} for a counter that avoids name clashes. -->
     <file-naming>
         <photo-pattern>IMG_{yyyy}{MM}{dd}_{HH}{mm}{ss}_{seq}</photo-pattern>
         <pdf-pattern>DOC_{yyyy}{MM}{dd}_{HH}{mm}{ss}_{seq}</pdf-pattern>
         <sequence-digits>3</sequence-digits>
     </file-naming>
 
-    <!-- Behavior if a file with the same name already exists: increment | overwrite -->
+    <!-- If a file with the same name exists: increment | overwrite -->
     <conflict-strategy>increment</conflict-strategy>
-
-    <!-- Default format when using Take Photo: jpg | pdf -->
-    <camera-output-format>jpg</camera-output-format>
 </storage-config>

@@ -1,23 +1,26 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
-  alias(libs.plugins.kotlin.serialization)
 }
 
 android {
-  namespace = "com.eaz.gatedrive"
+  namespace = "com.eaz.gdrive"
   compileSdk = 36
   defaultConfig {
-    applicationId = "com.eaz.gatedrive"
+    applicationId = "com.eaz.gdrive"
     minSdk = 26
     targetSdk = 36
     versionCode = 1
     versionName = "1.0"
+    androidResources {
+      localeFilters += listOf("en")
+    }
   }
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
