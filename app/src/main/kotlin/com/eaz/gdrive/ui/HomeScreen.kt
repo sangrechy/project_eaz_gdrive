@@ -24,21 +24,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,8 +55,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.eaz.gdrive.config.CameraOutputFormat
-import com.eaz.gdrive.config.StoragePathResolver
 import com.eaz.gdrive.config.MediaType
+import com.eaz.gdrive.config.StoragePathResolver
 import com.eaz.gdrive.ui.theme.LocalPortfolioColors
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
@@ -62,10 +70,13 @@ fun HomeScreen(
     onCameraFormatChange: (CameraOutputFormat) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenStorage: () -> Unit,
+    onConfirmManualName: (String) -> Unit,
+    onCancelManualName: () -> Unit,
     onRetry: () -> Unit,
     onDiscard: () -> Unit,
     onDismissNotice: () -> Unit,
-    onOpenLink: (String) -> Unit
+    onOpenLink: (String) -> Unit,
+    onCopyLink: (String) -> Unit
 ) {
     val colors = LocalPortfolioColors.current
     val busy = state.isBusy
@@ -181,17 +192,82 @@ fun HomeScreen(
                 }
             } else {
                 items(state.recent, key = { it.id }) { record ->
+                    val sharedTag = if (record.isShared) " · Shared" else ""
                     RecentRow(
                         name = record.name,
-                        detail = "${record.folderPath} · ${formatUploadTime(record.uploadedAtMillis)}",
+                        detail = "${record.folderPath} · ${formatUploadTime(record.uploadedAtMillis)}$sharedTag",
                         isPdf = record.mediaType == MediaType.PDF,
-                        onOpen = record.link?.let { link -> { onOpenLink(link) } }
+                        onOpen = record.link?.let { link -> { onOpenLink(link) } },
+                        onCopy = record.link?.let { link -> { onCopyLink(link) } }
                     )
                     Hairline()
                 }
             }
         }
     }
+
+    state.namingPrompt?.let { prompt ->
+        ManualNameDialog(
+            prompt = prompt,
+            config = state.config,
+            onConfirm = onConfirmManualName,
+            onDismiss = onCancelManualName
+        )
+    }
+}
+
+@Composable
+private fun ManualNameDialog(
+    prompt: NamingPrompt,
+    config: com.eaz.gdrive.config.StorageConfig,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalPortfolioColors.current
+    var name by rememberSaveable { mutableStateOf("") }
+    val now = remember { LocalDateTime.now() }
+    val preview = remember(name, config, prompt) {
+        StoragePathResolver.resolve(config, prompt.sampleMediaType, now, manualName = name).fullPath
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (prompt.fileCount > 1) "Name for ${prompt.fileCount} files" else "Name this upload")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = { Text("e.g. GatePass") },
+                    singleLine = true,
+                    shape = ControlShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor = colors.borderMuted,
+                        cursorColor = colors.accent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = preview,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = colors.textMuted
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }) {
+                Text("Upload", color = colors.accentText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.textSecondary)
+            }
+        }
+    )
 }
 
 @Composable
@@ -315,7 +391,13 @@ private fun StatusArea(
 }
 
 @Composable
-private fun RecentRow(name: String, detail: String, isPdf: Boolean, onOpen: (() -> Unit)?) {
+private fun RecentRow(
+    name: String,
+    detail: String,
+    isPdf: Boolean,
+    onOpen: (() -> Unit)?,
+    onCopy: (() -> Unit)?
+) {
     val colors = LocalPortfolioColors.current
     Row(
         modifier = Modifier
@@ -348,13 +430,20 @@ private fun RecentRow(name: String, detail: String, isPdf: Boolean, onOpen: (() 
                 overflow = TextOverflow.Ellipsis
             )
         }
+        if (onCopy != null) {
+            IconAction(
+                icon = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy Drive link",
+                onClick = onCopy,
+                tint = colors.textMuted
+            )
+        }
         if (onOpen != null) {
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+            IconAction(
+                icon = Icons.AutoMirrored.Filled.OpenInNew,
                 contentDescription = "Open in Google Drive",
-                tint = colors.textMuted,
-                modifier = Modifier.size(18.dp)
+                onClick = onOpen,
+                tint = colors.textMuted
             )
         }
     }

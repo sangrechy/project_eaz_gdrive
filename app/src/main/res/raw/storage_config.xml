@@ -1,16 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<storage-config version="1">
+<storage-config version="2">
     <!-- Top-level folder in Google Drive. Reused if it exists, created otherwise. -->
     <root-folder>gate</root-folder>
 
-    <!-- Subfolders inside the root, one <level> per folder, outermost first. -->
-    <!-- Placeholders: {yyyy} {MM} {dd} {HH} {mm} {ss} {type} {ext} -->
+    <!-- Multi-level subfolders inside root, one <level> per folder. -->
+    <!-- Tokens: {yyyy} {yy} {MM} {MMM} {dd} {day} {day-full} {HH} {hh} {mm} {ss} {ampm} {period} {type} {ext} {name} -->
     <folder-levels>
         <level>{yyyy}-{MM}-{dd}</level>
     </folder-levels>
 
-    <!-- File names. The .jpg / .pdf extension is added automatically. -->
-    <!-- Same placeholders, plus {seq} for a counter that avoids name clashes. -->
+    <!-- Custom time-of-day ranges (00-23) used by {period}. -->
+    <periods>
+        <period name="morning" from="05" to="11" />
+        <period name="afternoon" from="12" to="16" />
+        <period name="evening" from="17" to="20" />
+        <period name="night" from="21" to="04" />
+    </periods>
+
+    <!-- File names (.jpg / .pdf added automatically). Supports {name} for manual prompt and {seq}. -->
     <file-naming>
         <photo-pattern>IMG_{yyyy}{MM}{dd}_{HH}{mm}{ss}_{seq}</photo-pattern>
         <pdf-pattern>DOC_{yyyy}{MM}{dd}_{HH}{mm}{ss}_{seq}</pdf-pattern>
@@ -19,4 +26,7 @@
 
     <!-- If a file with the same name exists: increment | overwrite -->
     <conflict-strategy>increment</conflict-strategy>
+
+    <!-- Access: visibility = private | anyone | domain, role = reader | commenter | writer, target = file | folder | both -->
+    <access visibility="private" role="reader" target="file" />
 </storage-config>

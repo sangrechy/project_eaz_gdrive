@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +44,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.eaz.gdrive.config.AccessConfig
+import com.eaz.gdrive.config.AccessRole
+import com.eaz.gdrive.config.AccessTarget
+import com.eaz.gdrive.config.AccessVisibility
+import com.eaz.gdrive.config.FileNamingConfig
 import com.eaz.gdrive.config.MediaType
 import com.eaz.gdrive.config.StorageConfig
 import com.eaz.gdrive.config.StorageConfigXmlCodec
@@ -104,7 +108,7 @@ fun StorageScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
-                text = "Controls where files go in Google Drive and how they are named. " +
+                text = "Controls where files go in Google Drive, how they are named, and who can access them. " +
                     "Edit the XML below; changes apply to the next upload.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary
@@ -117,11 +121,22 @@ fun StorageScreen(
                         SectionLabel("Preview")
                         for (type in MediaType.entries) {
                             Text(
-                                text = StoragePathResolver.resolve(config, type, now).fullPath,
+                                text = StoragePathResolver.resolve(config, type, now, manualName = "sample").fullPath,
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = colors.textPrimary
                             )
                         }
+                        val accessDesc = if (config.access.visibility == AccessVisibility.PRIVATE) {
+                            "Access: private"
+                        } else {
+                            "Access: ${config.access.visibility.xmlValue} (${config.access.role.xmlValue}) on ${config.access.target.xmlValue}"
+                        }
+                        val promptNote = if (config.requiresManualName()) " · prompts for {name}" else ""
+                        Text(
+                            text = accessDesc + promptNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted
+                        )
                     }
                 },
                 onFailure = { error ->
@@ -145,20 +160,40 @@ fun StorageScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val base = parsed.getOrDefault(StorageConfig())
-                    Preset("One folder per day", listOf("{yyyy}-{MM}-{dd}")) {
-                        text = StorageConfigXmlCodec.serialize(base.copy(folderLevels = it))
+                    Preset("Date + Period") {
+                        text = StorageConfigXmlCodec.serialize(
+                            base.copy(folderLevels = listOf("{yyyy}-{MM}-{dd}_{day}", "{period}"))
+                        )
                         feedback = null
                     }
-                    Preset("Year / Month / Day", listOf("{yyyy}", "{MM}", "{dd}")) {
-                        text = StorageConfigXmlCodec.serialize(base.copy(folderLevels = it))
+                    Preset("Year / Month / Day") {
+                        text = StorageConfigXmlCodec.serialize(
+                            base.copy(folderLevels = listOf("{yyyy}", "{MMM}", "{dd}_{day}"))
+                        )
                         feedback = null
                     }
-                    Preset("Day / File type", listOf("{yyyy}-{MM}-{dd}", "{type}")) {
-                        text = StorageConfigXmlCodec.serialize(base.copy(folderLevels = it))
+                    Preset("Day only") {
+                        text = StorageConfigXmlCodec.serialize(
+                            base.copy(folderLevels = listOf("{day-full}"))
+                        )
                         feedback = null
                     }
-                    Preset("No subfolders", emptyList()) {
-                        text = StorageConfigXmlCodec.serialize(base.copy(folderLevels = it))
+                    Preset("Manual name + Public") {
+                        text = StorageConfigXmlCodec.serialize(
+                            base.copy(
+                                folderLevels = listOf("{yyyy}-{MM}-{dd}", "{period}"),
+                                fileNaming = FileNamingConfig(
+                                    photoPattern = "{name}_{yyyy}{MM}{dd}_{period}_{seq}",
+                                    pdfPattern = "{name}_{yyyy}{MM}{dd}_{period}_{seq}",
+                                    sequenceDigits = base.fileNaming.sequenceDigits
+                                ),
+                                access = AccessConfig(
+                                    visibility = AccessVisibility.ANYONE,
+                                    role = AccessRole.READER,
+                                    target = AccessTarget.FILE
+                                )
+                            )
+                        )
                         feedback = null
                     }
                 }
@@ -184,7 +219,7 @@ fun StorageScreen(
                     unfocusedBorderColor = colors.borderMuted,
                     cursorColor = colors.accent
                 ),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 300.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 320.dp)
             )
 
             feedback?.let {
@@ -248,14 +283,14 @@ fun StorageScreen(
 }
 
 @Composable
-private fun Preset(label: String, levels: List<String>, onApply: (List<String>) -> Unit) {
+private fun Preset(label: String, onApply: () -> Unit) {
     val colors = LocalPortfolioColors.current
     Box(
         modifier = Modifier
             .heightIn(min = 40.dp)
             .clip(ControlShape)
             .border(1.dp, colors.borderMuted, ControlShape)
-            .clickable(role = Role.Button) { onApply(levels) }
+            .clickable(role = Role.Button, onClick = onApply)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {

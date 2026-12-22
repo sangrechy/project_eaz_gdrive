@@ -41,7 +41,8 @@ data class UploadRecord(
     val folderPath: String,
     val mediaType: MediaType,
     val link: String?,
-    val uploadedAtMillis: Long
+    val uploadedAtMillis: Long,
+    val isShared: Boolean = false
 )
 
 class RecentUploadsStore(context: Context) {
@@ -58,7 +59,8 @@ class RecentUploadsStore(context: Context) {
                 mediaType = MediaType.entries.firstOrNull { it.name == o.optString("type") }
                     ?: MediaType.PHOTO,
                 link = o.optString("link").takeIf { it.isNotEmpty() },
-                uploadedAtMillis = o.getLong("at")
+                uploadedAtMillis = o.getLong("at"),
+                isShared = o.optBoolean("shared", false)
             )
         }
     }.getOrDefault(emptyList())
@@ -74,6 +76,7 @@ class RecentUploadsStore(context: Context) {
                     .put("type", r.mediaType.name)
                     .put("link", r.link.orEmpty())
                     .put("at", r.uploadedAtMillis)
+                    .put("shared", r.isShared)
             )
         }
         prefs.edit { putString(KEY, array.toString()) }

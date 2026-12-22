@@ -130,6 +130,29 @@ class GoogleDriveClient(
         )
     }
 
+    /**
+     * Grants Drive access (`anyone` or `domain`) on a file or folder.
+     */
+    suspend fun setPermission(
+        token: String,
+        fileId: String,
+        type: String,
+        role: String,
+        domain: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("type", type)
+            .put("role", role)
+        if (!domain.isNullOrBlank()) {
+            body.put("domain", domain)
+        }
+        val request = authorized(token)
+            .url("$FILES_URL/$fileId/permissions?fields=id")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+        execute(request)
+    }
+
     private fun authorized(token: String): Request.Builder =
         Request.Builder().header("Authorization", "Bearer $token")
 

@@ -109,6 +109,8 @@ private fun App() {
                 onCameraFormatChange = viewModel::setCameraFormat,
                 onOpenSettings = { screen = Screen.Settings },
                 onOpenStorage = { screen = Screen.Storage },
+                onConfirmManualName = viewModel::confirmManualName,
+                onCancelManualName = viewModel::cancelManualName,
                 onRetry = viewModel::retryFailed,
                 onDiscard = viewModel::discardFailed,
                 onDismissNotice = viewModel::dismissNotice,
@@ -118,6 +120,11 @@ private fun App() {
                     } catch (_: ActivityNotFoundException) {
                         viewModel.showNotice("No app can open this link.", NoticeKind.Error)
                     }
+                },
+                onCopyLink = { link ->
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Drive link", link))
+                    viewModel.showNotice("Link copied to clipboard.", NoticeKind.Success)
                 }
             )
 

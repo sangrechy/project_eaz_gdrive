@@ -1,19 +1,30 @@
 package com.eaz.gdrive.config
 
 import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 object StoragePathResolver {
 
-    val FILE_TOKENS: Set<String> =
-        setOf("yyyy", "MM", "dd", "HH", "mm", "ss", "type", "ext", "seq")
+    /** Placeholders valid in folder names (everything except `{seq}`). */
+    val FOLDER_TOKENS: Set<String> = setOf(
+        "yyyy", "yy", "MM", "MMM", "dd",
+        "day", "day-full",
+        "HH", "hh", "mm", "ss", "ampm", "period",
+        "type", "ext", "name"
+    )
 
-    /** `{seq}` only makes sense for file names, never for folders. */
-    val FOLDER_TOKENS: Set<String> = FILE_TOKENS - "seq"
+    /** Placeholders valid in file names. */
+    val FILE_TOKENS: Set<String> = FOLDER_TOKENS + "seq"
 
     private val tokenRegex = Regex("""\{([^{}]*)\}""")
     private val invalidChars = Regex("""[/\\:*?"<>|\u0000-\u001F]""")
+    private val shortMonthFmt = DateTimeFormatter.ofPattern("MMM", Locale.ENGLISH)
+    private val shortDayFmt = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
+    private val fullDayFmt = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH)
     private const val MAX_SEGMENT_LENGTH = 100
     private const val FALLBACK_FOLDER = "Uploads"
+    private const val FALLBACK_NAME = "item"
 
     fun unknownTokens(template: String, allowed: Set<String>): List<String> =
         tokenRegex.findAll(template)
@@ -26,13 +37,17 @@ object StoragePathResolver {
         config: StorageConfig,
         mediaType: MediaType,
         timestamp: LocalDateTime,
-        existingFileNames: Set<String> = emptySet()
+        existingFileNames: Set<String> = emptySet(),
+        manualName: String? = null
     ): ResolvedUploadTarget {
+        val cleanName = manualName?.let(::sanitize)?.takeIf { it.isNotEmpty() } ?: FALLBACK_NAME
+        val periodLabel = resolvePeriod(config.periods, timestamp.hour)
+
         val segments = buildList {
-            val root = sanitize(expand(config.rootFolder, mediaType, timestamp, null, 1))
+            val root = sanitize(expand(config.rootFolder, mediaType, timestamp, periodLabel, cleanName, null, 1))
             add(root.ifEmpty { FALLBACK_FOLDER })
             for (level in config.folderLevels) {
-                val segment = sanitize(expand(level, mediaType, timestamp, null, 1))
+                val segment = sanitize(expand(level, mediaType, timestamp, periodLabel, cleanName, null, 1))
                 if (segment.isNotEmpty()) add(segment)
             }
         }
@@ -48,6 +63,8 @@ object StoragePathResolver {
                 pattern = pattern,
                 mediaType = mediaType,
                 timestamp = timestamp,
+                periodLabel = periodLabel,
+                manualName = cleanName,
                 digits = config.fileNaming.sequenceDigits,
                 strategy = config.conflictStrategy,
                 existing = existingFileNames.mapTo(HashSet()) { it.lowercase() }
@@ -56,10 +73,17 @@ object StoragePathResolver {
         )
     }
 
+    private fun resolvePeriod(periods: List<PeriodRule>, hour: Int): String =
+        periods.firstOrNull { it.matches(hour) }?.name
+            ?: StorageConfig.DEFAULT_PERIODS.firstOrNull { it.matches(hour) }?.name
+            ?: "day"
+
     private fun resolveFileName(
         pattern: String,
         mediaType: MediaType,
         timestamp: LocalDateTime,
+        periodLabel: String,
+        manualName: String,
         digits: Int,
         strategy: ConflictStrategy,
         existing: Set<String>
@@ -67,14 +91,14 @@ object StoragePathResolver {
         val suffix = ".${mediaType.extension}"
 
         fun candidate(seq: Int): String {
-            val base = sanitize(expand(pattern, mediaType, timestamp, seq, digits))
+            val base = sanitize(expand(pattern, mediaType, timestamp, periodLabel, manualName, seq, digits))
                 .ifEmpty { mediaType.typeToken }
             return if (base.endsWith(suffix, ignoreCase = true)) base else base + suffix
         }
 
         if (strategy == ConflictStrategy.OVERWRITE) return candidate(1)
 
-        if (pattern.contains("{seq}")) {
+        if ("{seq}" in pattern) {
             var seq = 1
             while (true) {
                 val name = candidate(seq)
@@ -98,18 +122,31 @@ object StoragePathResolver {
         template: String,
         mediaType: MediaType,
         t: LocalDateTime,
+        periodLabel: String,
+        manualName: String,
         seq: Int?,
         digits: Int
     ): String = tokenRegex.replace(template) { match ->
         when (match.groupValues[1]) {
             "yyyy" -> t.year.toString().padStart(4, '0')
+            "yy" -> (t.year % 100).toString().padStart(2, '0')
             "MM" -> t.monthValue.toString().padStart(2, '0')
+            "MMM" -> t.format(shortMonthFmt)
             "dd" -> t.dayOfMonth.toString().padStart(2, '0')
+            "day" -> t.format(shortDayFmt)
+            "day-full" -> t.format(fullDayFmt)
             "HH" -> t.hour.toString().padStart(2, '0')
+            "hh" -> {
+                val h = t.hour % 12
+                (if (h == 0) 12 else h).toString().padStart(2, '0')
+            }
             "mm" -> t.minute.toString().padStart(2, '0')
             "ss" -> t.second.toString().padStart(2, '0')
+            "ampm" -> if (t.hour < 12) "AM" else "PM"
+            "period" -> periodLabel
             "type" -> mediaType.typeToken
             "ext" -> mediaType.extension
+            "name" -> manualName
             "seq" -> seq?.toString()?.padStart(digits, '0') ?: match.value
             else -> match.value
         }

@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.eaz.gdrive.config.CameraOutputFormat
+import com.eaz.gdrive.config.MediaType
 import com.eaz.gdrive.config.StorageConfig
 import com.eaz.gdrive.config.StorageConfigRepository
 import com.eaz.gdrive.data.AppPreferences
@@ -46,6 +47,8 @@ data class AccountState(
 
 data class UploadProgress(val message: String, val fraction: Float? = null)
 
+data class NamingPrompt(val fileCount: Int, val sampleMediaType: MediaType)
+
 enum class NoticeKind { Success, Error }
 
 data class Notice(val text: String, val kind: NoticeKind)
@@ -57,6 +60,7 @@ data class MainUiState(
     val config: StorageConfig = StorageConfig(),
     val configXml: String = "",
     val upload: UploadProgress? = null,
+    val namingPrompt: NamingPrompt? = null,
     val notice: Notice? = null,
     /** Files that failed to upload and are kept so they can be retried. */
     val failedCount: Int = 0,
@@ -69,6 +73,11 @@ sealed interface MainEvent {
     data class LaunchAuthConsent(val pendingIntent: PendingIntent) : MainEvent
 }
 
+private data class QueuedUpload(
+    val prepared: PreparedUpload,
+    val manualName: String? = null
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = AppPreferences(application)
@@ -80,8 +89,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Only one capture/upload job runs at a time, so folders are never created twice. */
     private val jobMutex = Mutex()
     private var accessToken: String? = null
-    private var awaitingSignIn: List<PreparedUpload>? = null
-    private val failed = mutableListOf<PreparedUpload>()
+    private var awaitingSignIn: List<QueuedUpload>? = null
+    private var awaitingManualName: Pair<List<PreparedUpload>, String?>? = null
+    private val failed = mutableListOf<QueuedUpload>()
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -214,7 +224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             finishWithError(describe(e))
             return@launchJob
         }
-        process(listOf(prepared))
+        dispatchPrepared(listOf(prepared), skippedReason = null)
     }
 
     fun onFilesPicked(uris: List<Uri>) {
@@ -236,8 +246,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 finishWithError(skipped ?: "Nothing could be read.")
                 return@launchJob
             }
-            process(prepared, skippedReason = skipped)
+            dispatchPrepared(prepared, skippedReason = skipped)
         }
+    }
+
+    private suspend fun dispatchPrepared(prepared: List<PreparedUpload>, skippedReason: String?) {
+        val config = _uiState.value.config
+        if (config.requiresManualName(prepared.map { it.mediaType })) {
+            awaitingManualName = prepared to skippedReason
+            _uiState.update {
+                it.copy(
+                    upload = null,
+                    namingPrompt = NamingPrompt(prepared.size, prepared.first().mediaType)
+                )
+            }
+            return
+        }
+        process(prepared.map { QueuedUpload(it) }, skippedReason = skippedReason)
+    }
+
+    fun confirmManualName(rawName: String) {
+        val pending = awaitingManualName ?: return
+        awaitingManualName = null
+        _uiState.update { it.copy(namingPrompt = null) }
+        val clean = rawName.trim().takeIf { it.isNotEmpty() }
+        val queued = pending.first.map { QueuedUpload(it, manualName = clean) }
+        launchJob { process(queued, skippedReason = pending.second) }
+    }
+
+    fun cancelManualName() {
+        val pending = awaitingManualName
+        awaitingManualName = null
+        pending?.first?.forEach { it.file.delete() }
+        _uiState.update { it.copy(namingPrompt = null) }
     }
 
     fun retryFailed() {
@@ -249,7 +290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun discardFailed() {
-        failed.forEach { it.file.delete() }
+        failed.forEach { it.prepared.file.delete() }
         failed.clear()
         _uiState.update { it.copy(failedCount = 0, notice = null) }
     }
@@ -274,7 +315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         data class Failed(val message: String) : Outcome
     }
 
-    private suspend fun process(items: List<PreparedUpload>, skippedReason: String? = null) {
+    private suspend fun process(items: List<QueuedUpload>, skippedReason: String? = null) {
         var succeeded = 0
         var firstError: String? = null
         var lastFolder = ""
@@ -312,7 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(upload = null, notice = notice, failedCount = failed.size) }
     }
 
-    private suspend fun uploadOne(item: PreparedUpload, prefix: String): Outcome {
+    private suspend fun uploadOne(item: QueuedUpload, prefix: String): Outcome {
         var forceRefresh = false
         repeat(2) {
             val token = when (val result = ensureToken(forceRefresh)) {
@@ -323,14 +364,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val record = uploadService.upload(
                     token = token,
-                    item = item,
+                    item = item.prepared,
                     config = _uiState.value.config,
+                    manualName = item.manualName,
+                    userEmail = _uiState.value.account.email,
                     onStatus = { setProgress(prefix + it) },
                     onProgress = { fraction ->
                         _uiState.update { s -> s.upload?.let { s.copy(upload = it.copy(fraction = fraction)) } ?: s }
                     }
                 )
-                item.file.delete()
+                item.prepared.file.delete()
                 recordUpload(record)
                 return Outcome.Done
             } catch (e: DriveUnauthorizedException) {

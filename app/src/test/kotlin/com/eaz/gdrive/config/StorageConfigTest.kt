@@ -149,4 +149,82 @@ class StorageConfigTest {
         val xml = java.io.File("src/main/res/raw/storage_config.xml").readText()
         assertEquals(StorageConfig(), StorageConfigXmlCodec.parse(xml))
     }
+
+    @Test
+    fun resolvesDateDayTimePeriodAndManualName() {
+        val config = StorageConfig(
+            rootFolder = "gate",
+            folderLevels = listOf("{yyyy}-{MMM}-{dd}_{day}", "{day-full}", "{period}"),
+            fileNaming = FileNamingConfig(
+                photoPattern = "{name}_{yy}{MM}{dd}_{hh}{mm}{ampm}_{seq}",
+                pdfPattern = "{name}_{period}_{seq}",
+                sequenceDigits = 2
+            )
+        )
+        // 2026-12-22 is a Tuesday; 11:05 -> morning, 11:05 AM
+        val morning = StoragePathResolver.resolve(
+            config, MediaType.PHOTO, LocalDateTime.of(2026, 12, 22, 11, 5, 0), manualName = "Gate Pass"
+        )
+        assertEquals(listOf("gate", "2026-Dec-22_Tue", "Tuesday", "morning"), morning.folderSegments)
+        assertEquals("Gate Pass_261222_1105AM_01.jpg", morning.fileName)
+
+        // 23:30 -> wraps across midnight into "night", 11:30 PM
+        val night = StoragePathResolver.resolve(
+            config, MediaType.PHOTO, LocalDateTime.of(2026, 12, 22, 23, 30, 0), manualName = "Late"
+        )
+        assertEquals("night", night.folderSegments.last())
+        assertEquals("Late_261222_1130PM_01.jpg", night.fileName)
+
+        // 02:00 -> still "night"
+        val afterMidnight = StoragePathResolver.resolve(
+            config, MediaType.PDF, LocalDateTime.of(2026, 12, 23, 2, 0, 0), manualName = "Entry"
+        )
+        assertEquals("night", afterMidnight.folderSegments.last())
+        assertEquals("Entry_night_01.pdf", afterMidnight.fileName)
+    }
+
+    @Test
+    fun accessAndPeriodsRoundTripInXml() {
+        val original = StorageConfig(
+            rootFolder = "college",
+            folderLevels = listOf("{day}"),
+            periods = listOf(
+                PeriodRule("morn", 6, 11),
+                PeriodRule("aft", 12, 17),
+                PeriodRule("eve", 18, 5)
+            ),
+            access = AccessConfig(
+                visibility = AccessVisibility.DOMAIN,
+                role = AccessRole.COMMENTER,
+                target = AccessTarget.BOTH,
+                domain = "college.edu"
+            )
+        )
+        val xml = StorageConfigXmlCodec.serialize(original)
+        assertEquals(original, StorageConfigXmlCodec.parse(xml))
+    }
+
+    @Test
+    fun detectsManualNameRequirement() {
+        val auto = StorageConfig()
+        assertEquals(false, auto.requiresManualName())
+
+        val inFile = auto.copy(fileNaming = auto.fileNaming.copy(photoPattern = "{name}_{seq}"))
+        assertEquals(true, inFile.requiresManualName(listOf(MediaType.PHOTO)))
+        assertEquals(false, inFile.requiresManualName(listOf(MediaType.PDF)))
+
+        val inFolder = auto.copy(folderLevels = listOf("{name}"))
+        assertEquals(true, inFolder.requiresManualName(listOf(MediaType.PDF)))
+    }
+
+    @Test
+    fun rejectsInvalidAccessAndPeriods() {
+        val base = StorageConfigXmlCodec.serialize(StorageConfig())
+        assertThrows(IllegalArgumentException::class.java) {
+            StorageConfigXmlCodec.parse(base.replace("""visibility="private"""", """visibility="public""""))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            StorageConfigXmlCodec.parse(base.replace("""from="05"""", """from="25""""))
+        }
+    }
 }

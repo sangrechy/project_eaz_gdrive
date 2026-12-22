@@ -51,6 +51,8 @@ object StorageConfigXmlCodec {
             }
         }
 
+        val periods = parsePeriods(root.childElement("periods"))
+
         val naming = root.childElement("file-naming")
             ?: throw IllegalArgumentException("<file-naming> is required.")
 
@@ -65,30 +67,80 @@ object StorageConfigXmlCodec {
         val digits = digitsText.toIntOrNull()
         require(digits != null && digits in 1..6) { "<sequence-digits> must be a number from 1 to 6." }
 
+        val access = parseAccess(root.childElement("access"))
+
         return StorageConfig(
             rootFolder = rootFolder,
             folderLevels = levels,
             fileNaming = FileNamingConfig(photoPattern, pdfPattern, digits),
-            conflictStrategy = ConflictStrategy.fromXml(root.childText("conflict-strategy") ?: "increment")
+            conflictStrategy = ConflictStrategy.fromXml(root.childText("conflict-strategy") ?: "increment"),
+            periods = periods,
+            access = access
+        )
+    }
+
+    private fun parsePeriods(container: Element?): List<PeriodRule> {
+        if (container == null) return StorageConfig.DEFAULT_PERIODS
+        val parsed = buildList {
+            val nodes = container.childNodes
+            for (i in 0 until nodes.length) {
+                val node = nodes.item(i)
+                if (node is Element && node.tagName == "period") {
+                    val name = node.getAttribute("name").trim()
+                    val from = node.getAttribute("from").trim().toIntOrNull()
+                    val to = node.getAttribute("to").trim().toIntOrNull()
+                    require(name.isNotEmpty()) { "<period> requires a non-empty name attribute." }
+                    require(from != null && from in 0..23) {
+                        "<period name=\"$name\"> requires 'from' between 0 and 23."
+                    }
+                    require(to != null && to in 0..23) {
+                        "<period name=\"$name\"> requires 'to' between 0 and 23."
+                    }
+                    add(PeriodRule(name, from, to))
+                }
+            }
+        }
+        return parsed.ifEmpty { StorageConfig.DEFAULT_PERIODS }
+    }
+
+    private fun parseAccess(element: Element?): AccessConfig {
+        if (element == null) return AccessConfig()
+        val visibility = element.getAttribute("visibility").ifBlank { "private" }
+        val role = element.getAttribute("role").ifBlank { "reader" }
+        val target = element.getAttribute("target").ifBlank { "file" }
+        val domain = element.getAttribute("domain").trim().takeIf { it.isNotEmpty() }
+        return AccessConfig(
+            visibility = AccessVisibility.fromXml(visibility),
+            role = AccessRole.fromXml(role),
+            target = AccessTarget.fromXml(target),
+            domain = domain
         )
     }
 
     fun serialize(config: StorageConfig): String = buildString {
         appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
-        appendLine("""<storage-config version="1">""")
+        appendLine("""<storage-config version="2">""")
         appendLine("    <!-- Top-level folder in Google Drive. Reused if it exists, created otherwise. -->")
         appendLine("    <root-folder>${escape(config.rootFolder)}</root-folder>")
         appendLine()
-        appendLine("    <!-- Subfolders inside the root, one <level> per folder, outermost first. -->")
-        appendLine("    <!-- Placeholders: {yyyy} {MM} {dd} {HH} {mm} {ss} {type} {ext} -->")
+        appendLine("    <!-- Multi-level subfolders inside root, one <level> per folder. -->")
+        appendLine("    <!-- Tokens: {yyyy} {yy} {MM} {MMM} {dd} {day} {day-full} {HH} {hh} {mm} {ss} {ampm} {period} {type} {ext} {name} -->")
         appendLine("    <folder-levels>")
         for (level in config.folderLevels) {
             appendLine("        <level>${escape(level)}</level>")
         }
         appendLine("    </folder-levels>")
         appendLine()
-        appendLine("    <!-- File names. The .jpg / .pdf extension is added automatically. -->")
-        appendLine("    <!-- Same placeholders, plus {seq} for a counter that avoids name clashes. -->")
+        appendLine("    <!-- Custom time-of-day ranges (00-23) used by {period}. -->")
+        appendLine("    <periods>")
+        for (p in config.periods) {
+            val f = p.fromHour.toString().padStart(2, '0')
+            val t = p.toHour.toString().padStart(2, '0')
+            appendLine("""        <period name="${escape(p.name)}" from="$f" to="$t" />""")
+        }
+        appendLine("    </periods>")
+        appendLine()
+        appendLine("    <!-- File names (.jpg / .pdf added automatically). Supports {name} for manual prompt and {seq}. -->")
         appendLine("    <file-naming>")
         appendLine("        <photo-pattern>${escape(config.fileNaming.photoPattern)}</photo-pattern>")
         appendLine("        <pdf-pattern>${escape(config.fileNaming.pdfPattern)}</pdf-pattern>")
@@ -97,6 +149,14 @@ object StorageConfigXmlCodec {
         appendLine()
         appendLine("    <!-- If a file with the same name exists: increment | overwrite -->")
         appendLine("    <conflict-strategy>${config.conflictStrategy.xmlValue}</conflict-strategy>")
+        appendLine()
+        appendLine("    <!-- Access: visibility = private | anyone | domain, role = reader | commenter | writer, target = file | folder | both -->")
+        val domainAttr = config.access.domain?.let { """ domain="${escape(it)}"""" }.orEmpty()
+        appendLine(
+            """    <access visibility="${config.access.visibility.xmlValue}" """ +
+                """role="${config.access.role.xmlValue}" """ +
+                """target="${config.access.target.xmlValue}"$domainAttr />"""
+        )
         appendLine("</storage-config>")
     }
 
