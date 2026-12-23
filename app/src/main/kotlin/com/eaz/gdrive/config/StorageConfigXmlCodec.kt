@@ -68,6 +68,7 @@ object StorageConfigXmlCodec {
         require(digits != null && digits in 1..6) { "<sequence-digits> must be a number from 1 to 6." }
 
         val access = parseAccess(root.childElement("access"))
+        val linkTarget = LinkTarget.fromXml(root.childText("link-target") ?: "file")
 
         return StorageConfig(
             rootFolder = rootFolder,
@@ -75,7 +76,8 @@ object StorageConfigXmlCodec {
             fileNaming = FileNamingConfig(photoPattern, pdfPattern, digits),
             conflictStrategy = ConflictStrategy.fromXml(root.childText("conflict-strategy") ?: "increment"),
             periods = periods,
-            access = access
+            access = access,
+            linkTarget = linkTarget
         )
     }
 
@@ -150,7 +152,10 @@ object StorageConfigXmlCodec {
         appendLine("    <!-- If a file with the same name exists: increment | overwrite -->")
         appendLine("    <conflict-strategy>${config.conflictStrategy.xmlValue}</conflict-strategy>")
         appendLine()
-        appendLine("    <!-- Access: visibility = private | anyone | domain, role = reader | commenter | writer, target = file | folder | both -->")
+        appendLine("    <!-- Which Drive link to return after upload: file | folder | root -->")
+        appendLine("    <link-target>${config.linkTarget.xmlValue}</link-target>")
+        appendLine()
+        appendLine("    <!-- Access: visibility = private | anyone | domain, role = reader | commenter | writer, target = file | folder | root | both -->")
         val domainAttr = config.access.domain?.let { """ domain="${escape(it)}"""" }.orEmpty()
         appendLine(
             """    <access visibility="${config.access.visibility.xmlValue}" """ +

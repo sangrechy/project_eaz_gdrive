@@ -131,9 +131,10 @@ fun StorageScreen(
                         } else {
                             "Access: ${config.access.visibility.xmlValue} (${config.access.role.xmlValue}) on ${config.access.target.xmlValue}"
                         }
+                        val linkDesc = " · Returns: ${config.linkTarget.xmlValue} link"
                         val promptNote = if (config.requiresManualName()) " · prompts for {name}" else ""
                         Text(
-                            text = accessDesc + promptNote,
+                            text = accessDesc + linkDesc + promptNote,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textMuted
                         )

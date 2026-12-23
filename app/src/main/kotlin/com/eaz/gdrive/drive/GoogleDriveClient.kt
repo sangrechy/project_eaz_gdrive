@@ -29,37 +29,56 @@ class DriveNotFoundException : DriveApiException("A Drive folder or file could n
 
 data class DriveFileEntry(val id: String, val name: String)
 
+data class DriveFolderRef(val id: String, val webViewLink: String)
+
+data class DriveBrowseEntry(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val isFolder: Boolean,
+    val modifiedTime: String?,
+    val webViewLink: String?
+)
+
 data class DriveUploadResult(val fileId: String, val fileName: String, val webViewLink: String?)
 
 class GoogleDriveClient(
     private val http: OkHttpClient = defaultHttpClient
 ) {
 
-    suspend fun findFolder(token: String, parentId: String, name: String): String? =
+    suspend fun findFolder(token: String, parentId: String, name: String): DriveFolderRef? =
         withContext(Dispatchers.IO) {
             val query = "mimeType = '$FOLDER_MIME' and name = '${escape(name)}' " +
                 "and '${escape(parentId)}' in parents and trashed = false"
             val url = FILES_URL.toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
-                .addQueryParameter("fields", "files(id)")
+                .addQueryParameter("fields", "files(id,webViewLink)")
                 .addQueryParameter("orderBy", "createdTime")
                 .addQueryParameter("pageSize", "1")
                 .build()
             val json = JSONObject(execute(authorized(token).url(url).get().build()))
-            json.optJSONArray("files")?.takeIf { it.length() > 0 }?.getJSONObject(0)?.getString("id")
+            val item = json.optJSONArray("files")?.takeIf { it.length() > 0 }?.getJSONObject(0) ?: return@withContext null
+            val id = item.getString("id")
+            val link = item.optString("webViewLink").takeIf { it.isNotEmpty() }
+                ?: "https://drive.google.com/drive/folders/$id"
+            DriveFolderRef(id, link)
         }
 
-    suspend fun createFolder(token: String, parentId: String, name: String): String =
+    suspend fun createFolder(token: String, parentId: String, name: String): DriveFolderRef =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("name", name)
                 .put("mimeType", FOLDER_MIME)
                 .put("parents", JSONArray().put(parentId))
             val request = authorized(token)
-                .url("$FILES_URL?fields=id")
+                .url("$FILES_URL?fields=id,webViewLink")
                 .post(body.toString().toRequestBody(JSON))
                 .build()
-            JSONObject(execute(request)).getString("id")
+            val json = JSONObject(execute(request))
+            val id = json.getString("id")
+            val link = json.optString("webViewLink").takeIf { it.isNotEmpty() }
+                ?: "https://drive.google.com/drive/folders/$id"
+            DriveFolderRef(id, link)
         }
 
     suspend fun listFiles(token: String, folderId: String): List<DriveFileEntry> =
@@ -82,6 +101,42 @@ class GoogleDriveClient(
                 pageToken = json.optString("nextPageToken").takeIf { it.isNotEmpty() }
             } while (pageToken != null)
             result
+        }
+
+    suspend fun listFolderContents(token: String, folderId: String): List<DriveBrowseEntry> =
+        withContext(Dispatchers.IO) {
+            val result = ArrayList<DriveBrowseEntry>()
+            var pageToken: String? = null
+            do {
+                val url = FILES_URL.toHttpUrl().newBuilder()
+                    .addQueryParameter("q", "'${escape(folderId)}' in parents and trashed = false")
+                    .addQueryParameter("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)")
+                    .addQueryParameter("orderBy", "folder,modifiedTime desc")
+                    .addQueryParameter("pageSize", "200")
+                    .apply { pageToken?.let { addQueryParameter("pageToken", it) } }
+                    .build()
+                val json = JSONObject(execute(authorized(token).url(url).get().build()))
+                val files = json.optJSONArray("files") ?: JSONArray()
+                for (i in 0 until files.length()) {
+                    val item = files.getJSONObject(i)
+                    val id = item.getString("id")
+                    val mime = item.optString("mimeType")
+                    val isFolder = mime == FOLDER_MIME
+                    val link = item.optString("webViewLink").takeIf { it.isNotEmpty() }
+                        ?: if (isFolder) "https://drive.google.com/drive/folders/$id"
+                        else "https://drive.google.com/file/d/$id/view"
+                    result += DriveBrowseEntry(
+                        id = id,
+                        name = item.getString("name"),
+                        mimeType = mime,
+                        isFolder = isFolder,
+                        modifiedTime = item.optString("modifiedTime").takeIf { it.isNotEmpty() },
+                        webViewLink = link
+                    )
+                }
+                pageToken = json.optString("nextPageToken").takeIf { it.isNotEmpty() }
+            } while (pageToken != null)
+            result.sortedWith(compareByDescending<DriveBrowseEntry> { it.isFolder }.thenBy { it.name.lowercase() })
         }
 
     /**

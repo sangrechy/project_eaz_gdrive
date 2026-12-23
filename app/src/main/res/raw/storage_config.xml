@@ -27,6 +27,9 @@
     <!-- If a file with the same name exists: increment | overwrite -->
     <conflict-strategy>increment</conflict-strategy>
 
-    <!-- Access: visibility = private | anyone | domain, role = reader | commenter | writer, target = file | folder | both -->
+    <!-- Which Drive link to return after upload: file | folder | root -->
+    <link-target>file</link-target>
+
+    <!-- Access: visibility = private | anyone | domain, role = reader | commenter | writer, target = file | folder | root | both -->
     <access visibility="private" role="reader" target="file" />
 </storage-config>

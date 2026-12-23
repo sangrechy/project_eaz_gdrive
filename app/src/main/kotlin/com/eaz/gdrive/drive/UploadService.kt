@@ -4,26 +4,44 @@ import com.eaz.gdrive.config.AccessConfig
 import com.eaz.gdrive.config.AccessTarget
 import com.eaz.gdrive.config.AccessVisibility
 import com.eaz.gdrive.config.ConflictStrategy
+import com.eaz.gdrive.config.LinkTarget
+import com.eaz.gdrive.config.MediaType
 import com.eaz.gdrive.config.StorageConfig
 import com.eaz.gdrive.config.StoragePathResolver
 import com.eaz.gdrive.data.UploadRecord
 import com.eaz.gdrive.media.PreparedUpload
+import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Turns a prepared file into a Drive upload: resolves the target path from the XML config,
  * finds or creates the folders (cached between uploads), picks a free file name,
- * and applies any configured Drive access permissions.
+ * applies configured Drive permissions, and returns the requested link (file, folder, or root).
  */
 class UploadService(private val client: GoogleDriveClient) {
 
-    private val folderIds = ConcurrentHashMap<String, String>()
+    private val folderRefs = ConcurrentHashMap<String, DriveFolderRef>()
     private val sharedFolders = ConcurrentHashMap.newKeySet<String>()
 
     fun clearCache() {
-        folderIds.clear()
+        folderRefs.clear()
         sharedFolders.clear()
     }
+
+    suspend fun findRootFolder(token: String, config: StorageConfig): Pair<String, DriveFolderRef?> {
+        val rootName = StoragePathResolver.resolve(
+            config = config,
+            mediaType = MediaType.PHOTO,
+            timestamp = LocalDateTime.now()
+        ).folderSegments.first()
+        val ref = folderRefs[rootName] ?: client.findFolder(token, "root", rootName)?.also {
+            folderRefs[rootName] = it
+        }
+        return rootName to ref
+    }
+
+    suspend fun listFolderContents(token: String, folderId: String): List<DriveBrowseEntry> =
+        client.listFolderContents(token, folderId)
 
     suspend fun upload(
         token: String,
@@ -37,7 +55,7 @@ class UploadService(private val client: GoogleDriveClient) {
         attempt(token, item, config, manualName, userEmail, onStatus, onProgress)
     } catch (e: DriveNotFoundException) {
         // A cached folder was deleted in Drive. Forget the cache and try once more.
-        folderIds.clear()
+        folderRefs.clear()
         sharedFolders.clear()
         attempt(token, item, config, manualName, userEmail, onStatus, onProgress)
     }
@@ -59,10 +77,10 @@ class UploadService(private val client: GoogleDriveClient) {
         )
 
         onStatus("Preparing folder")
-        val (folderId, freshlyCreated) = ensureFolders(token, planned.folderSegments)
+        val resolved = ensureFolders(token, planned.folderSegments)
 
         // A folder we just created is empty, so there is nothing to compare names against.
-        val existing = if (freshlyCreated) emptyList() else client.listFiles(token, folderId)
+        val existing = if (resolved.freshlyCreated) emptyList() else client.listFiles(token, resolved.target.id)
         val target = StoragePathResolver.resolve(
             config = config,
             mediaType = item.mediaType,
@@ -77,7 +95,7 @@ class UploadService(private val client: GoogleDriveClient) {
         onStatus("Uploading ${target.fileName}")
         val result = client.uploadFile(
             token = token,
-            folderId = folderId,
+            folderId = resolved.target.id,
             fileName = target.fileName,
             mimeType = item.mediaType.mimeType,
             file = item.file,
@@ -89,19 +107,27 @@ class UploadService(private val client: GoogleDriveClient) {
             token = token,
             access = config.access,
             fileId = result.fileId,
-            folderId = folderId,
+            folderId = resolved.target.id,
+            rootFolderId = resolved.root.id,
             userEmail = userEmail,
             onStatus = onStatus
         )
+
+        val returnedLink = when (config.linkTarget) {
+            LinkTarget.FILE -> result.webViewLink
+            LinkTarget.FOLDER -> resolved.target.webViewLink
+            LinkTarget.ROOT -> resolved.root.webViewLink
+        }
 
         return UploadRecord(
             id = result.fileId,
             name = result.fileName,
             folderPath = target.folderPath,
             mediaType = item.mediaType,
-            link = result.webViewLink,
+            link = returnedLink,
             uploadedAtMillis = System.currentTimeMillis(),
-            isShared = shared
+            isShared = shared,
+            linkTarget = config.linkTarget
         )
     }
 
@@ -110,6 +136,7 @@ class UploadService(private val client: GoogleDriveClient) {
         access: AccessConfig,
         fileId: String,
         folderId: String,
+        rootFolderId: String,
         userEmail: String?,
         onStatus: (String) -> Unit
     ): Boolean {
@@ -123,16 +150,11 @@ class UploadService(private val client: GoogleDriveClient) {
         } else null
 
         onStatus("Setting sharing permissions")
+        if (access.target == AccessTarget.ROOT) {
+            shareFolderOnce(token, rootFolderId, access, domain)
+        }
         if (access.target == AccessTarget.FOLDER || access.target == AccessTarget.BOTH) {
-            val cacheKey = "$folderId|${access.visibility.xmlValue}|${access.role.xmlValue}|$domain"
-            if (sharedFolders.add(cacheKey)) {
-                try {
-                    client.setPermission(token, folderId, access.visibility.xmlValue, access.role.xmlValue, domain)
-                } catch (e: Exception) {
-                    sharedFolders.remove(cacheKey)
-                    throw e
-                }
-            }
+            shareFolderOnce(token, folderId, access, domain)
         }
         if (access.target == AccessTarget.FILE || access.target == AccessTarget.BOTH) {
             client.setPermission(token, fileId, access.visibility.xmlValue, access.role.xmlValue, domain)
@@ -140,17 +162,43 @@ class UploadService(private val client: GoogleDriveClient) {
         return true
     }
 
-    private suspend fun ensureFolders(token: String, segments: List<String>): Pair<String, Boolean> {
+    private suspend fun shareFolderOnce(
+        token: String,
+        folderId: String,
+        access: AccessConfig,
+        domain: String?
+    ) {
+        val cacheKey = "$folderId|${access.visibility.xmlValue}|${access.role.xmlValue}|$domain"
+        if (sharedFolders.add(cacheKey)) {
+            try {
+                client.setPermission(token, folderId, access.visibility.xmlValue, access.role.xmlValue, domain)
+            } catch (e: Exception) {
+                sharedFolders.remove(cacheKey)
+                throw e
+            }
+        }
+    }
+
+    private data class ResolvedFolders(
+        val root: DriveFolderRef,
+        val target: DriveFolderRef,
+        val freshlyCreated: Boolean
+    )
+
+    private suspend fun ensureFolders(token: String, segments: List<String>): ResolvedFolders {
         var parentId = "root"
+        var rootRef: DriveFolderRef? = null
+        var currentRef: DriveFolderRef? = null
         var created = false
         val path = StringBuilder()
+
         for (segment in segments) {
             if (path.isNotEmpty()) path.append('/')
             path.append(segment)
             val key = path.toString()
 
-            val cached = folderIds[key]
-            parentId = when {
+            val cached = folderRefs[key]
+            val ref = when {
                 cached != null -> cached
                 else -> {
                     // Once a parent was created, its children cannot exist yet.
@@ -158,8 +206,15 @@ class UploadService(private val client: GoogleDriveClient) {
                     found ?: client.createFolder(token, parentId, segment).also { created = true }
                 }
             }
-            folderIds[key] = parentId
+            folderRefs[key] = ref
+            if (rootRef == null) rootRef = ref
+            currentRef = ref
+            parentId = ref.id
         }
-        return parentId to created
+        return ResolvedFolders(
+            root = requireNotNull(rootRef),
+            target = requireNotNull(currentRef),
+            freshlyCreated = created
+        )
     }
 }

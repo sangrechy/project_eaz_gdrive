@@ -226,5 +226,25 @@ class StorageConfigTest {
         assertThrows(IllegalArgumentException::class.java) {
             StorageConfigXmlCodec.parse(base.replace("""from="05"""", """from="25""""))
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            StorageConfigXmlCodec.parse(base.replace("<link-target>file</link-target>", "<link-target>drive</link-target>"))
+        }
+    }
+
+    @Test
+    fun linkTargetAndRootAccessRoundTrip() {
+        val original = StorageConfig(
+            linkTarget = LinkTarget.ROOT,
+            access = AccessConfig(
+                visibility = AccessVisibility.ANYONE,
+                role = AccessRole.READER,
+                target = AccessTarget.ROOT
+            )
+        )
+        val xml = StorageConfigXmlCodec.serialize(original)
+        assertEquals(original, StorageConfigXmlCodec.parse(xml))
+
+        val folderLink = original.copy(linkTarget = LinkTarget.FOLDER)
+        assertEquals(folderLink, StorageConfigXmlCodec.parse(StorageConfigXmlCodec.serialize(folderLink)))
     }
 }

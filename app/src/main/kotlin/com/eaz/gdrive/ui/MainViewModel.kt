@@ -15,6 +15,7 @@ import com.eaz.gdrive.data.RecentUploadsStore
 import com.eaz.gdrive.data.UploadRecord
 import com.eaz.gdrive.drive.DriveApiException
 import com.eaz.gdrive.drive.DriveAuthResult
+import com.eaz.gdrive.drive.DriveBrowseEntry
 import com.eaz.gdrive.drive.DriveUnauthorizedException
 import com.eaz.gdrive.drive.GoogleDriveAuthManager
 import com.eaz.gdrive.drive.GoogleDriveClient
@@ -24,6 +25,7 @@ import com.eaz.gdrive.media.PreparedUpload
 import com.eaz.gdrive.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +51,15 @@ data class UploadProgress(val message: String, val fraction: Float? = null)
 
 data class NamingPrompt(val fileCount: Int, val sampleMediaType: MediaType)
 
+data class BrowseCrumb(val id: String, val name: String, val link: String)
+
+data class BrowseState(
+    val path: List<BrowseCrumb> = emptyList(),
+    val entries: List<DriveBrowseEntry> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
 enum class NoticeKind { Success, Error }
 
 data class Notice(val text: String, val kind: NoticeKind)
@@ -64,7 +75,8 @@ data class MainUiState(
     val notice: Notice? = null,
     /** Files that failed to upload and are kept so they can be retried. */
     val failedCount: Int = 0,
-    val recent: List<UploadRecord> = emptyList()
+    val recent: List<UploadRecord> = emptyList(),
+    val browse: BrowseState = BrowseState()
 ) {
     val isBusy: Boolean get() = upload != null || account.isAuthorizing
 }
@@ -88,8 +100,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Only one capture/upload job runs at a time, so folders are never created twice. */
     private val jobMutex = Mutex()
+    private var browseJob: Job? = null
     private var accessToken: String? = null
     private var awaitingSignIn: List<QueuedUpload>? = null
+    private var awaitingBrowseSignIn: Boolean = false
     private var awaitingManualName: Pair<List<PreparedUpload>, String?>? = null
     private val failed = mutableListOf<QueuedUpload>()
 
@@ -143,10 +157,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         if (_uiState.value.isBusy) return
+        browseJob?.cancel()
         accessToken = null
         uploadService.clearCache()
         prefs.wasSignedIn = false
-        _uiState.update { it.copy(account = AccountState()) }
+        _uiState.update { it.copy(account = AccountState(), browse = BrowseState()) }
     }
 
     fun onAuthConsentResult(data: Intent?) {
@@ -156,16 +171,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val queued = awaitingSignIn
                 awaitingSignIn = null
                 if (queued != null) launchJob { process(queued) }
+                if (awaitingBrowseSignIn) {
+                    awaitingBrowseSignIn = false
+                    refreshBrowse()
+                }
             }
             else -> {
                 val message = (result as? DriveAuthResult.Error)?.message ?: "Sign-in was cancelled."
                 awaitingSignIn?.let { failed.addAll(it) }
                 awaitingSignIn = null
+                val wasBrowse = awaitingBrowseSignIn
+                awaitingBrowseSignIn = false
                 _uiState.update {
                     it.copy(
                         account = it.account.copy(isAuthorizing = false),
                         failedCount = failed.size,
-                        notice = Notice(message, NoticeKind.Error)
+                        notice = if (!wasBrowse) Notice(message, NoticeKind.Error) else it.notice,
+                        browse = if (wasBrowse) it.browse.copy(isLoading = false, error = message) else it.browse
                     )
                 }
             }
@@ -436,6 +458,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { configRepository.exportTo(uri, xml) }
             .onSuccess { showNotice("Configuration exported.", NoticeKind.Success) }
             .onFailure { showNotice(it.localizedMessage ?: "Could not export the file.", NoticeKind.Error) }
+    }
+
+    // endregion
+
+    // region Drive browser
+
+    fun openRootBrowse() {
+        _uiState.update { it.copy(browse = BrowseState(isLoading = true)) }
+        loadBrowse(targetPath = emptyList())
+    }
+
+    fun openBrowseFolder(entry: DriveBrowseEntry) {
+        if (!entry.isFolder) return
+        val link = entry.webViewLink ?: "https://drive.google.com/drive/folders/${entry.id}"
+        val nextPath = _uiState.value.browse.path + BrowseCrumb(entry.id, entry.name, link)
+        loadBrowse(targetPath = nextPath)
+    }
+
+    fun navigateBrowseTo(index: Int) {
+        val current = _uiState.value.browse.path
+        if (index !in current.indices) return
+        loadBrowse(targetPath = current.take(index + 1))
+    }
+
+    fun refreshBrowse() {
+        loadBrowse(targetPath = _uiState.value.browse.path)
+    }
+
+    private fun loadBrowse(targetPath: List<BrowseCrumb>) {
+        browseJob?.cancel()
+        browseJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(browse = it.browse.copy(path = targetPath, isLoading = true, error = null))
+            }
+            var forceRefresh = false
+            repeat(2) {
+                val token = when (val result = ensureToken(forceRefresh)) {
+                    is TokenResult.Ready -> result.token
+                    TokenResult.WaitingForUser -> {
+                        awaitingBrowseSignIn = true
+                        return@launch
+                    }
+                    is TokenResult.Failed -> {
+                        _uiState.update {
+                            it.copy(browse = it.browse.copy(isLoading = false, error = result.message))
+                        }
+                        return@launch
+                    }
+                }
+                try {
+                    val resolvedPath = if (targetPath.isEmpty()) {
+                        val (rootName, rootRef) = uploadService.findRootFolder(token, _uiState.value.config)
+                        if (rootRef == null) {
+                            _uiState.update {
+                                it.copy(
+                                    browse = BrowseState(
+                                        path = emptyList(),
+                                        entries = emptyList(),
+                                        isLoading = false,
+                                        error = null
+                                    )
+                                )
+                            }
+                            return@launch
+                        }
+                        listOf(BrowseCrumb(rootRef.id, rootName, rootRef.webViewLink))
+                    } else {
+                        targetPath
+                    }
+
+                    val entries = uploadService.listFolderContents(token, resolvedPath.last().id)
+                    _uiState.update {
+                        it.copy(
+                            browse = BrowseState(
+                                path = resolvedPath,
+                                entries = entries,
+                                isLoading = false,
+                                error = null
+                            )
+                        )
+                    }
+                    return@launch
+                } catch (e: DriveUnauthorizedException) {
+                    accessToken = null
+                    forceRefresh = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(browse = it.browse.copy(isLoading = false, error = describe(e)))
+                    }
+                    return@launch
+                }
+            }
+            _uiState.update {
+                it.copy(browse = it.browse.copy(isLoading = false, error = "Google rejected the sign-in. Please sign in again."))
+            }
+        }
     }
 
     // endregion

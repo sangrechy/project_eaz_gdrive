@@ -3,6 +3,7 @@ package com.eaz.gdrive.data
 import android.content.Context
 import androidx.core.content.edit
 import com.eaz.gdrive.config.CameraOutputFormat
+import com.eaz.gdrive.config.LinkTarget
 import com.eaz.gdrive.config.MediaType
 import com.eaz.gdrive.ui.theme.ThemeMode
 import org.json.JSONArray
@@ -42,7 +43,8 @@ data class UploadRecord(
     val mediaType: MediaType,
     val link: String?,
     val uploadedAtMillis: Long,
-    val isShared: Boolean = false
+    val isShared: Boolean = false,
+    val linkTarget: LinkTarget = LinkTarget.FILE
 )
 
 class RecentUploadsStore(context: Context) {
@@ -60,7 +62,9 @@ class RecentUploadsStore(context: Context) {
                     ?: MediaType.PHOTO,
                 link = o.optString("link").takeIf { it.isNotEmpty() },
                 uploadedAtMillis = o.getLong("at"),
-                isShared = o.optBoolean("shared", false)
+                isShared = o.optBoolean("shared", false),
+                linkTarget = LinkTarget.entries.firstOrNull { it.name == o.optString("linkTarget") }
+                    ?: LinkTarget.FILE
             )
         }
     }.getOrDefault(emptyList())
@@ -77,6 +81,7 @@ class RecentUploadsStore(context: Context) {
                     .put("link", r.link.orEmpty())
                     .put("at", r.uploadedAtMillis)
                     .put("shared", r.isShared)
+                    .put("linkTarget", r.linkTarget.name)
             )
         }
         prefs.edit { putString(KEY, array.toString()) }

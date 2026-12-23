@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.eaz.gdrive.media.MediaProcessor
+import com.eaz.gdrive.ui.BrowseScreen
 import com.eaz.gdrive.ui.HomeScreen
 import com.eaz.gdrive.ui.MainEvent
 import com.eaz.gdrive.ui.MainViewModel
@@ -29,7 +30,7 @@ import com.eaz.gdrive.ui.StorageScreen
 import com.eaz.gdrive.ui.theme.EazGDriveTheme
 import java.io.File
 
-private enum class Screen { Home, Settings, Storage }
+private enum class Screen { Home, Browse, Settings, Storage }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,7 +87,21 @@ private fun App() {
         }
     }
 
-    BackHandler(enabled = screen != Screen.Home) {
+    val openLink: (String) -> Unit = { link ->
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        } catch (_: ActivityNotFoundException) {
+            viewModel.showNotice("No app can open this link.", NoticeKind.Error)
+        }
+    }
+
+    val copyLink: (String) -> Unit = { link ->
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Drive link", link))
+        viewModel.showNotice("Link copied to clipboard.", NoticeKind.Success)
+    }
+
+    BackHandler(enabled = screen == Screen.Settings || screen == Screen.Storage) {
         screen = if (screen == Screen.Storage) Screen.Settings else Screen.Home
     }
 
@@ -107,6 +122,10 @@ private fun App() {
                 },
                 onChooseFiles = { pickLauncher.launch(arrayOf("image/*", "application/pdf")) },
                 onCameraFormatChange = viewModel::setCameraFormat,
+                onOpenBrowse = {
+                    screen = Screen.Browse
+                    viewModel.openRootBrowse()
+                },
                 onOpenSettings = { screen = Screen.Settings },
                 onOpenStorage = { screen = Screen.Storage },
                 onConfirmManualName = viewModel::confirmManualName,
@@ -114,18 +133,19 @@ private fun App() {
                 onRetry = viewModel::retryFailed,
                 onDiscard = viewModel::discardFailed,
                 onDismissNotice = viewModel::dismissNotice,
-                onOpenLink = { link ->
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
-                    } catch (_: ActivityNotFoundException) {
-                        viewModel.showNotice("No app can open this link.", NoticeKind.Error)
-                    }
-                },
-                onCopyLink = { link ->
-                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Drive link", link))
-                    viewModel.showNotice("Link copied to clipboard.", NoticeKind.Success)
-                }
+                onOpenLink = openLink,
+                onCopyLink = copyLink
+            )
+
+            Screen.Browse -> BrowseScreen(
+                browse = state.browse,
+                rootFolderName = state.config.rootFolder,
+                onBackToHome = { screen = Screen.Home },
+                onOpenFolder = viewModel::openBrowseFolder,
+                onNavigateToCrumb = viewModel::navigateBrowseTo,
+                onRefresh = viewModel::refreshBrowse,
+                onOpenLink = openLink,
+                onCopyLink = copyLink
             )
 
             Screen.Settings -> SettingsScreen(

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.UploadFile
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.eaz.gdrive.config.CameraOutputFormat
+import com.eaz.gdrive.config.LinkTarget
 import com.eaz.gdrive.config.MediaType
 import com.eaz.gdrive.config.StoragePathResolver
 import com.eaz.gdrive.ui.theme.LocalPortfolioColors
@@ -68,6 +70,7 @@ fun HomeScreen(
     onTakePhoto: () -> Unit,
     onChooseFiles: () -> Unit,
     onCameraFormatChange: (CameraOutputFormat) -> Unit,
+    onOpenBrowse: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenStorage: () -> Unit,
     onConfirmManualName: (String) -> Unit,
@@ -100,6 +103,7 @@ fun HomeScreen(
             .windowInsetsPadding(WindowInsets.systemBars)
     ) {
         ScreenHeader(title = "Eaz GDrive") {
+            IconAction(Icons.Outlined.FolderOpen, "Browse Drive folder", onOpenBrowse)
             IconAction(Icons.Outlined.Settings, "Settings", onOpenSettings)
         }
 
@@ -192,10 +196,11 @@ fun HomeScreen(
                 }
             } else {
                 items(state.recent, key = { it.id }) { record ->
+                    val linkTag = if (record.linkTarget != LinkTarget.FILE) " · ${record.linkTarget.label}" else ""
                     val sharedTag = if (record.isShared) " · Shared" else ""
                     RecentRow(
                         name = record.name,
-                        detail = "${record.folderPath} · ${formatUploadTime(record.uploadedAtMillis)}$sharedTag",
+                        detail = "${record.folderPath} · ${formatUploadTime(record.uploadedAtMillis)}$linkTag$sharedTag",
                         isPdf = record.mediaType == MediaType.PDF,
                         onOpen = record.link?.let { link -> { onOpenLink(link) } },
                         onCopy = record.link?.let { link -> { onCopyLink(link) } }

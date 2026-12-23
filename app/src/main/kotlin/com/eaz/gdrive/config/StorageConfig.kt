@@ -18,6 +18,20 @@ enum class ConflictStrategy(val xmlValue: String) {
     }
 }
 
+enum class LinkTarget(val xmlValue: String, val label: String) {
+    FILE("file", "File link"),
+    FOLDER("folder", "Folder link"),
+    ROOT("root", "Root link");
+
+    companion object {
+        fun fromXml(value: String): LinkTarget =
+            entries.firstOrNull { it.xmlValue.equals(value.trim(), ignoreCase = true) }
+                ?: throw IllegalArgumentException(
+                    "Invalid <link-target> '$value'. Allowed values: file, folder, root."
+                )
+    }
+}
+
 enum class AccessVisibility(val xmlValue: String) {
     PRIVATE("private"),
     ANYONE("anyone"),
@@ -49,13 +63,14 @@ enum class AccessRole(val xmlValue: String) {
 enum class AccessTarget(val xmlValue: String) {
     FILE("file"),
     FOLDER("folder"),
+    ROOT("root"),
     BOTH("both");
 
     companion object {
         fun fromXml(value: String): AccessTarget =
             entries.firstOrNull { it.xmlValue.equals(value.trim(), ignoreCase = true) }
                 ?: throw IllegalArgumentException(
-                    "Invalid access target '$value'. Allowed: file, folder, both."
+                    "Invalid access target '$value'. Allowed: file, folder, root, both."
                 )
     }
 }
@@ -95,7 +110,8 @@ data class StorageConfig(
     val fileNaming: FileNamingConfig = FileNamingConfig(),
     val conflictStrategy: ConflictStrategy = ConflictStrategy.INCREMENT,
     val periods: List<PeriodRule> = DEFAULT_PERIODS,
-    val access: AccessConfig = AccessConfig()
+    val access: AccessConfig = AccessConfig(),
+    val linkTarget: LinkTarget = LinkTarget.FILE
 ) {
     /** Folder template as shown to the user, e.g. `gate/{yyyy}-{MM}-{dd}`. */
     val folderTemplate: String
